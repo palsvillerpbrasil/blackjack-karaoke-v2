@@ -405,6 +405,21 @@ async function registerPresentation(body) {
   return data;
 }
 
+async function getSpecialWelcomeState() {
+  const { data, error } = await db().from('settings').select('value').eq('key', 'screen_special_welcome_state').maybeSingle();
+  if (error) throw error;
+  let value = data?.value;
+  if (typeof value === 'string') { try { value = JSON.parse(value); } catch { value = null; } }
+  const type = value?.type === 'SIX_YEARS' ? 'SIX_YEARS' : 'BEST_OF_YEAR';
+  return { active: value?.active === true, type, sequence: Number(value?.sequence || 0), updated_at: value?.updated_at || null };
+}
+async function saveSpecialWelcomeState(next) {
+  const payload = { active: next.active === true, type: next.type === 'SIX_YEARS' ? 'SIX_YEARS' : 'BEST_OF_YEAR', sequence: Number(next.sequence || Date.now()), updated_at: new Date().toISOString() };
+  const { error } = await db().from('settings').upsert({ key: 'screen_special_welcome_state', value: payload }, { onConflict: 'key' });
+  if (error) throw error;
+  return payload;
+}
+
 async function getScreenAwardsState() {
   const { data, error } = await db().from('settings').select('value').eq('key', 'screen_awards_state').maybeSingle();
   if (error) throw error;
@@ -476,11 +491,12 @@ async function saveScreenAwardsList(items) {
 }
 
 async function screenStatus() {
-  const [thanksSetting, thanksEvents, latest, awardsState] = await Promise.all([
+  const [thanksSetting, thanksEvents, latest, awardsState, specialWelcomeState] = await Promise.all([
     db().from('settings').select('value').eq('key', 'screen_thanks_active').maybeSingle(),
     upcomingCalendarEvents(true, 3),
     latestEvent(),
-    getScreenAwardsState()
+    getScreenAwardsState(),
+    getSpecialWelcomeState()
   ]);
   if (thanksSetting.error) throw thanksSetting.error;
   const thanksActive = thanksSetting.data?.value === true;
@@ -489,7 +505,7 @@ async function screenStatus() {
   const event = latest && latest.status !== 'FINISHED' ? latest : null;
   if (!event) {
     const upcomingEvents = await upcomingCalendarEvents(Boolean(latest && latest.status === 'FINISHED'), 3);
-    return { ok: true, event: null, eventId: null, capacity: 0, available: 0, current: null, last: null, next: null, queue: [], raffle: null, awards: awardsState, welcome: false, thanksActive, thanksEvents, showUpcoming: true, upcomingEvents };
+    return { ok: true, event: null, eventId: null, capacity: 0, available: 0, current: null, last: null, next: null, queue: [], raffle: null, awards: awardsState, specialWelcome: specialWelcomeState, welcome: false, thanksActive, thanksEvents, showUpcoming: true, upcomingEvents };
   }
   const [q, calendarEvent, startedResult] = await Promise.all([
     queueForEvent(event),
@@ -546,6 +562,7 @@ async function screenStatus() {
     next: publicPresentation(q.queue.find(x => !x.hide_on_screen)),
     raffle: rafflePayload,
     awards: awardsState,
+    specialWelcome: specialWelcomeState,
     thanksActive,
     thanksEvents
   };
@@ -685,9 +702,30 @@ async function handleAdmin(action, body, req) {
     const active = body.active;
     const { error } = await db().from('settings').upsert({ key: 'screen_thanks_active', value: active }, { onConflict: 'key' });
     if (error) throw error;
-    if (active) await saveScreenAwardsState({ active: false, phase: 'CATEGORY' });
+    if (active) {
+      await saveScreenAwardsState({ active: false, phase: 'CATEGORY' });
+      await saveSpecialWelcomeState({ active: false, type: 'BEST_OF_YEAR', sequence: Date.now() });
+    }
     await audit(admin.display_name, active ? 'SCREEN_THANKS_SHOWN' : 'SCREEN_THANKS_HIDDEN');
     return { ok: true, active };
+  }
+  if (action === 'admin.screen.specialWelcome') {
+    assertFull(admin);
+    if (typeof body.active !== 'boolean') return { ok: true, state: await getSpecialWelcomeState() };
+    let state;
+    if (body.active) {
+      const type = body.type === 'SIX_YEARS' ? 'SIX_YEARS' : 'BEST_OF_YEAR';
+      state = await saveSpecialWelcomeState({ active: true, type, sequence: Date.now() });
+      const { error: thanksError } = await db().from('settings').upsert({ key: 'screen_thanks_active', value: false }, { onConflict: 'key' });
+      if (thanksError) throw thanksError;
+      await saveScreenAwardsState({ active: false, phase: 'CATEGORY', sequence: Date.now() });
+      await audit(admin.display_name, 'SCREEN_SPECIAL_WELCOME_SHOWN', { type });
+    } else {
+      const current = await getSpecialWelcomeState();
+      state = await saveSpecialWelcomeState({ ...current, active: false, sequence: Date.now() });
+      await audit(admin.display_name, 'SCREEN_SPECIAL_WELCOME_HIDDEN', { type: current.type });
+    }
+    return { ok: true, state };
   }
   if (action === 'admin.screen.awards.get') {
     assertFull(admin);
@@ -707,6 +745,7 @@ async function handleAdmin(action, body, req) {
     const items = await getScreenAwardsList();
     if (!items.length) throw new Error('Cadastre pelo menos uma categoria e um vencedor antes de iniciar.');
     await db().from('settings').upsert({ key: 'screen_thanks_active', value: false }, { onConflict: 'key' });
+    await saveSpecialWelcomeState({ active: false, type: 'BEST_OF_YEAR', sequence: Date.now() });
     const first = items[0];
     const awards = await saveScreenAwardsState({ active: true, phase: 'CATEGORY', index: 0, item_id: first.id, category: first.category, winner: first.winner, sequence: Date.now() });
     await audit(admin.display_name, 'SCREEN_AWARDS_STARTED', { count: items.length });
@@ -718,6 +757,7 @@ async function handleAdmin(action, body, req) {
     const winner = text(body.winner).slice(0, 120);
     if (!category) throw new Error('Informe a categoria da premiação.');
     await db().from('settings').upsert({ key: 'screen_thanks_active', value: false }, { onConflict: 'key' });
+    await saveSpecialWelcomeState({ active: false, type: 'BEST_OF_YEAR', sequence: Date.now() });
     const awards = await saveScreenAwardsState({ active: true, phase: 'CATEGORY', index: 0, category, winner, sequence: Date.now() });
     await audit(admin.display_name, 'SCREEN_AWARDS_CATEGORY_SHOWN', { category });
     return { ok: true, awards };
