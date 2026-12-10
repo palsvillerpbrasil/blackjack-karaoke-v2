@@ -124,226 +124,282 @@ async function validateTableToken(token) {
   return data;
 }
 
+// ---------------------------------------------------------------------------
+// FILA — RODÍZIO INTELIGENTE POR MESA (patch 2.5.4)
+//
+// Regras:
+// 1) As 3 primeiras músicas da fila (sem contar a que está tocando) ficam
+//    TRAVADAS. O rodízio automático nunca coloca nada na frente delas.
+//    Músicas novas enviadas pelos clientes entram no máximo na 4ª posição.
+// 2) Somente o ADM altera essas posições (subindo/descendo uma música ou
+//    iniciando outra manualmente). O ADM pode mover qualquer música para
+//    qualquer posição, inclusive 1ª, 2ª e 3ª.
+// 3) A partir da 4ª posição, o rodízio passa de mesa em mesa (1, 2, 3 … 17,
+//    e volta para a 1), pulando mesas sem música. Cada mesa entrega uma
+//    música por rodada.
+// 4) Dentro da mesa: primeiro quem ainda NÃO cantou nenhuma vez (comanda sem
+//    músicas). Entre quem já cantou, vale quem mandou a música primeiro —
+//    não importa quantas vezes já cantou.
+//
+// As posições travadas e os ajustes manuais do ADM ficam gravados na tabela
+// `settings` (chave queue_lock:<id do evento>). Não precisa alterar o banco.
+// ---------------------------------------------------------------------------
+const QUEUE_LOCK_SIZE = 3;
+const NO_TABLE = '__SEM_MESA__';
+const queueLockKey = eventId => `queue_lock:${eventId}`;
+const tabKeyOf = p => String(p?.tab_number || '').trim().toUpperCase();
+const tableKeyOf = p => (p?.table_number === null || p?.table_number === undefined || p?.table_number === '')
+  ? NO_TABLE
+  : String(p.table_number);
+const byArrival = (a, b) =>
+  new Date(a.created_at || 0) - new Date(b.created_at || 0) ||
+  String(a.id).localeCompare(String(b.id));
+const compareTableKeys = (a, b) => {
+  if (a === NO_TABLE) return 1;
+  if (b === NO_TABLE) return -1;
+  const an = Number(a), bn = Number(b);
+  if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
+  return a.localeCompare(b, 'pt-BR', { numeric: true });
+};
+
+function parseQueueLock(raw) {
+  let value = raw;
+  if (typeof value === 'string') { try { value = JSON.parse(value); } catch { value = null; } }
+  const ids = Array.isArray(value?.ids) ? [...new Set(value.ids.map(text).filter(Boolean))] : [];
+  const pins = {};
+  if (value?.pins && typeof value.pins === 'object') {
+    for (const [pid, pin] of Object.entries(value.pins)) {
+      const position = Number(pin?.position);
+      const started = Number(pin?.started);
+      if (text(pid) && Number.isInteger(position) && position >= 1) {
+        pins[text(pid)] = { position, started: Number.isFinite(started) ? started : 0 };
+      }
+    }
+  }
+  return { ids, pins };
+}
+async function readQueueLock(eventId) {
+  const { data, error } = await db().from('settings').select('value').eq('key', queueLockKey(eventId)).maybeSingle();
+  if (error) throw error;
+  return parseQueueLock(data?.value);
+}
+async function writeQueueLock(eventId, lockState) {
+  const value = { ids: lockState.ids, pins: lockState.pins || {}, updated_at: new Date().toISOString() };
+  const { error } = await db().from('settings').upsert({ key: queueLockKey(eventId), value }, { onConflict: 'key' });
+  if (error) throw error;
+}
+const sameIds = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// Monta a ordem do rodízio para as músicas livres (não travadas e sem ajuste
+// manual). `counts` = quantas músicas cada comanda já tem cantadas/à frente.
+function rotationOrder(items, startAfterTable, baseCounts) {
+  const counts = new Map(baseCounts);
+  const byTable = new Map();
+  for (const p of items) {
+    const key = tableKeyOf(p);
+    if (!byTable.has(key)) byTable.set(key, []);
+    byTable.get(key).push(p);
+  }
+  const numbered = [...byTable.keys()].filter(k => k !== NO_TABLE).sort(compareTableKeys);
+  const start = Number(startAfterTable);
+  const hasStart = startAfterTable !== null && startAfterTable !== undefined && startAfterTable !== '' && Number.isFinite(start);
+  const tables = hasStart
+    ? [...numbered.filter(k => Number(k) > start), ...numbered.filter(k => Number(k) <= start)]
+    : numbered;
+  if (byTable.has(NO_TABLE)) tables.push(NO_TABLE);
+
+  const isFirstTimer = p => {
+    const key = tabKeyOf(p);
+    return Boolean(key) && Number(counts.get(key) || 0) === 0;
+  };
+  // Prioridade dentro da mesa: 1º quem ainda não cantou; depois quem mandou primeiro.
+  const comesBefore = (a, b) => {
+    const af = isFirstTimer(a), bf = isFirstTimer(b);
+    if (af !== bf) return af;
+    return byArrival(a, b) < 0;
+  };
+
+  const out = [];
+  let addedInRound = true;
+  while (addedInRound) {
+    addedInRound = false;
+    for (const tableKey of tables) {
+      const list = byTable.get(tableKey);
+      if (!list || !list.length) continue;
+      let best = 0;
+      for (let i = 1; i < list.length; i++) if (comesBefore(list[i], list[best])) best = i;
+      const [item] = list.splice(best, 1);
+      const key = tabKeyOf(item);
+      if (key) counts.set(key, Number(counts.get(key) || 0) + 1);
+      out.push(item);
+      addedInRound = true;
+    }
+  }
+  return out;
+}
+
 async function queueForEvent(event) {
-  if (!event) return { current: null, last: null, queue: [], sung: [], manualMode: false };
+  if (!event) return { current: null, last: null, queue: [], sung: [], manualMode: false, startedCount: 0, lockedCount: 0 };
   const client = db();
-  const [{ data: rows, error: re }, { data: participants, error: pe }, { data: state, error: qe }] = await Promise.all([
+  const [{ data: rows, error: re }, { data: participants, error: pe }, { data: state, error: qe }, { data: lockRow, error: le }] = await Promise.all([
     client.from('presentations').select('id,event_id,table_id,table_number,tab_number,p1,p2,p3,song,status,created_at,started_at,sung_at,manual_rank,manual_position,round_number,hide_on_screen').eq('event_id', event.id).in('status', ['PENDING', 'PLAYING', 'SUNG']).order('created_at'),
     client.from('participants').select('presentation_id,table_id,normalized_name,name').eq('event_id', event.id),
-    client.from('queue_state').select('manual_mode,last_sung_table_number').eq('event_id', event.id).maybeSingle()
+    client.from('queue_state').select('manual_mode,last_sung_table_number').eq('event_id', event.id).maybeSingle(),
+    client.from('settings').select('value').eq('key', queueLockKey(event.id)).maybeSingle()
   ]);
-  if (re) throw re; if (pe) throw pe; if (qe) throw qe;
+  if (re) throw re; if (pe) throw pe; if (qe) throw qe; if (le) throw le;
   const participantMap = new Map();
   for (const p of participants || []) {
     if (!participantMap.has(p.presentation_id)) participantMap.set(p.presentation_id, []);
     participantMap.get(p.presentation_id).push(p);
   }
 
-  // O histórico e a prioridade pertencem à COMANDA.
-  // A MESA é usada apenas para intercalar apresentações e evitar que uma mesa
-  // com muitos pedidos ocupe várias posições consecutivas.
+  // O histórico pertence à COMANDA (pessoa). A MESA define o rodízio.
   const sungRows = (rows || []).filter(x => x.status === 'SUNG');
   const songsByTab = new Map();
   for (const p of sungRows) {
-    const key = String(p.tab_number || '').trim().toUpperCase();
+    const key = tabKeyOf(p);
     if (key) songsByTab.set(key, (songsByTab.get(key) || 0) + 1);
   }
-
   const current = (rows || []).find(x => x.status === 'PLAYING') || null;
-  const pending = (rows || []).filter(x => x.status === 'PENDING');
+  const pending = (rows || []).filter(x => x.status === 'PENDING').sort(byArrival);
+  const pendingById = new Map(pending.map(p => [p.id, p]));
+  const startedCount = sungRows.length + (current ? 1 : 0);
 
-  // Conta também a música em andamento e os pedidos anteriores da mesma comanda.
-  // Assim, se a pessoa enviar duas músicas antes de cantar a primeira, apenas
-  // a primeira recebe prioridade de estreante; a segunda entra no rodízio normal.
-  const projectedByTab = new Map();
-  const currentTabKey = String(current?.tab_number || '').trim().toUpperCase();
-  if (currentTabKey) projectedByTab.set(currentTabKey, 1);
-  const pendingInArrivalOrder = pending.slice().sort((a, b) =>
-    new Date(a.created_at || 0) - new Date(b.created_at || 0) ||
-    String(a.id).localeCompare(String(b.id))
-  );
-  for (const p of pendingInArrivalOrder) {
-    const key = String(p.tab_number || '').trim().toUpperCase();
-    const alreadyAhead = key ? Number(projectedByTab.get(key) || 0) : 0;
-    const sungCount = key ? Number(songsByTab.get(key) || 0) : 0;
-    p._songsSung = sungCount;
-    p._priorityCount = sungCount + alreadyAhead;
-    if (key) projectedByTab.set(key, alreadyAhead + 1);
-  }
+  // A música que está tocando conta para a comanda: quem está cantando agora
+  // já não é mais "primeira vez" na próxima rodada.
+  const baseCounts = new Map(songsByTab);
+  const currentTab = tabKeyOf(current);
+  if (currentTab) baseCounts.set(currentTab, Number(baseCounts.get(currentTab) || 0) + 1);
 
-  // As duas primeiras posições seguem a ordem de chegada, mas já respeitam
-  // o rodízio de mesas. A partir da terceira posição entram as prioridades
-  // por comanda e os ajustes manuais.
-  const arrivalOrder = pendingInArrivalOrder;
-  const hasManualPosition = p =>
-    (p.manual_position !== null && p.manual_position !== undefined) ||
-    (p.manual_rank !== null && p.manual_rank !== undefined);
+  const stored = parseQueueLock(lockRow?.value);
+  let lock = stored.ids.filter(pid => pendingById.has(pid));
+  const pins = {};
+  for (const [pid, pin] of Object.entries(stored.pins)) if (pendingById.has(pid) && !lock.includes(pid)) pins[pid] = pin;
 
-  const compareTableKeys = (a, b) => {
-    if (a === '__SEM_MESA__') return 1;
-    if (b === '__SEM_MESA__') return -1;
-    const an = Number(a), bn = Number(b);
-    if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
-    return a.localeCompare(b, 'pt-BR', { numeric: true });
+  // Posição manual efetiva: o ajuste do ADM anda junto com a fila. Se ele
+  // colocou na 6ª posição e já tocaram 2 músicas, agora ela está na 4ª.
+  const manualPositionOf = p => {
+    const pin = pins[p.id];
+    if (pin) return Math.max(1, pin.position - Math.max(0, startedCount - pin.started));
+    const legacy = p.manual_position ?? (p.manual_rank !== null && p.manual_rank !== undefined ? Number(p.manual_rank) / 1000 : null);
+    const n = Number(legacy);
+    return legacy !== null && legacy !== undefined && Number.isFinite(n) ? Math.max(1, Math.round(n)) : null;
+  };
+  const isManual = p => manualPositionOf(p) !== null;
+
+  const buildRest = lockList => {
+    const lockSet = new Set(lockList);
+    const counts = new Map(baseCounts);
+    for (const pid of lockList) {
+      const key = tabKeyOf(pendingById.get(pid));
+      if (key) counts.set(key, Number(counts.get(key) || 0) + 1);
+    }
+    const free = pending.filter(p => !lockSet.has(p.id));
+    const manual = free.filter(isManual).sort((a, b) => manualPositionOf(a) - manualPositionOf(b) || byArrival(a, b));
+    const auto = free.filter(p => !isManual(p));
+    // O rodízio continua na mesa seguinte à última música já posicionada.
+    const lastPlaced = lockList.length ? pendingById.get(lockList[lockList.length - 1]) : current;
+    const startAfter = lastPlaced ? tableKeyOf(lastPlaced) : state?.last_sung_table_number;
+    const merged = rotationOrder(auto, startAfter === NO_TABLE ? null : startAfter, counts);
+    for (const p of manual) {
+      const relIndex = Math.max(0, Math.min(merged.length, manualPositionOf(p) - 1 - lockList.length));
+      merged.splice(relIndex, 0, p);
+    }
+    return { merged, manualIds: new Set(manual.map(p => p.id)) };
   };
 
-  const tableKeyFor = p => p.table_number === null || p.table_number === undefined
-    ? '__SEM_MESA__'
-    : String(p.table_number);
-
-  const allTableQueues = new Map();
-  for (const p of arrivalOrder) {
-    const tableKey = tableKeyFor(p);
-    if (!allTableQueues.has(tableKey)) allTableQueues.set(tableKey, []);
-    allTableQueues.get(tableKey).push(p);
+  // Completa as 3 posições travadas com a próxima música do rodízio.
+  // Uma vez travada, a música não sai mais do lugar (só pelo ADM).
+  while (lock.length < QUEUE_LOCK_SIZE) {
+    const { merged } = buildRest(lock);
+    if (!merged.length) break;
+    lock.push(merged[0].id);
+    delete pins[merged[0].id];
   }
-  for (const items of allTableQueues.values()) {
-    items.sort((a, b) =>
-      new Date(a.created_at || 0) - new Date(b.created_at || 0) ||
-      String(a.id).localeCompare(String(b.id))
-    );
-  }
+  const { merged: rest, manualIds } = buildRest(lock);
 
-  const allTableKeys = [...allTableQueues.keys()].sort(compareTableKeys);
-  const lastTable = Number(state?.last_sung_table_number);
-  const hasLastTable = Number.isFinite(lastTable);
-  const cyclicTableKeys = hasLastTable
-    ? [
-        ...allTableKeys.filter(key => key !== '__SEM_MESA__' && Number(key) > lastTable),
-        ...allTableKeys.filter(key => key !== '__SEM_MESA__' && Number(key) <= lastTable),
-        ...allTableKeys.filter(key => key === '__SEM_MESA__')
-      ]
-    : allTableKeys;
-
-  // As duas primeiras músicas não recebem prioridade por quantidade cantada,
-  // tempo de espera ou ajuste manual. Ainda assim, alternam entre mesas.
-  const protectedFirstTwo = [];
-  while (protectedFirstTwo.length < 2) {
-    let addedInPass = false;
-    for (const tableKey of cyclicTableKeys) {
-      const items = allTableQueues.get(tableKey);
-      if (!items || !items.length) continue;
-      const item = items.shift();
-      if (item) {
-        protectedFirstTwo.push(item);
-        addedInPass = true;
+  if (!sameIds(lock, stored.ids) || Object.keys(pins).length !== Object.keys(stored.pins).length) {
+    try {
+      // Grava somente se ninguém (ex.: o ADM) alterou a trava neste meio-tempo.
+      const fresh = await readQueueLock(event.id);
+      if (sameIds(fresh.ids, stored.ids) && JSON.stringify(fresh.pins) === JSON.stringify(stored.pins)) {
+        await writeQueueLock(event.id, { ids: lock, pins });
       }
-      if (protectedFirstTwo.length >= 2) break;
+    } catch (error) {
+      console.error('Falha ao gravar a trava da fila:', error?.message || error);
     }
-    if (!addedInPass) break;
   }
 
-  const protectedIds = new Set(protectedFirstTwo.map(p => p.id));
-  const remaining = arrivalOrder.filter(p => !protectedIds.has(p.id));
-  const manualAll = pending.filter(hasManualPosition);
-  const manualIds = new Set(manualAll.map(x => x.id));
-  const manual = remaining.filter(hasManualPosition).sort((a, b) =>
-    Number(a.manual_position ?? (Number(a.manual_rank) / 1000)) -
-    Number(b.manual_position ?? (Number(b.manual_rank) / 1000)) ||
-    Number(a.manual_rank || 0) - Number(b.manual_rank || 0) ||
-    new Date(a.created_at || 0) - new Date(b.created_at || 0)
-  );
-  const auto = remaining.filter(x => !hasManualPosition(x));
+  const lockSet = new Set(lock);
   const nowMs = Date.now();
-  const WAIT_PRIORITY_MINUTES = 45;
-
-  for (const p of auto) {
+  const flagCounts = new Map(baseCounts);
+  const ordered = [...lock.map(pid => pendingById.get(pid)), ...rest].map((p, index) => {
+    const key = tabKeyOf(p);
+    const ahead = key ? Number(flagCounts.get(key) || 0) : 0;
+    if (key) flagCounts.set(key, ahead + 1);
     const createdMs = new Date(p.created_at || nowMs).getTime();
-    p._waitMinutes = Number.isFinite(createdMs)
-      ? Math.max(0, Math.floor((nowMs - createdMs) / 60000))
-      : 0;
-    p._waitPriority = p._waitMinutes >= WAIT_PRIORITY_MINUTES;
-  }
-
-  // A prioridade é calculada pela COMANDA. Dentro da mesa, a comanda que
-  // ainda não cantou vem primeiro; entre as que já cantaram, vale a chegada.
-  const tableQueues = new Map();
-  for (const p of auto) {
-    const tableKey = tableKeyFor(p);
-    if (!tableQueues.has(tableKey)) tableQueues.set(tableKey, []);
-    tableQueues.get(tableKey).push(p);
-  }
-
-  const compareWithinTable = (a, b) => {
-    const aFirstSong = Number(a._priorityCount || 0) === 0;
-    const bFirstSong = Number(b._priorityCount || 0) === 0;
-    if (aFirstSong !== bFirstSong) return aFirstSong ? -1 : 1;
-    if (a._waitPriority !== b._waitPriority) return a._waitPriority ? -1 : 1;
-    if (a._waitPriority && b._waitPriority && a._waitMinutes !== b._waitMinutes) {
-      return b._waitMinutes - a._waitMinutes;
-    }
-    return new Date(a.created_at || 0) - new Date(b.created_at || 0) ||
-      String(a.id).localeCompare(String(b.id));
-  };
-  for (const items of tableQueues.values()) items.sort(compareWithinTable);
-
-  // Depois das duas primeiras músicas, o rodízio continua na mesa seguinte
-  // à última mesa escolhida. Cada mesa fornece uma música por rodada.
-  const lastProtectedTable = protectedFirstTwo.length
-    ? tableKeyFor(protectedFirstTwo[protectedFirstTwo.length - 1])
-    : null;
-  let remainingTableOrder = cyclicTableKeys.slice();
-  if (lastProtectedTable !== null) {
-    const lastIndex = remainingTableOrder.indexOf(lastProtectedTable);
-    if (lastIndex >= 0) {
-      remainingTableOrder = [
-        ...remainingTableOrder.slice(lastIndex + 1),
-        ...remainingTableOrder.slice(0, lastIndex + 1)
-      ];
-    }
-  }
-  remainingTableOrder = remainingTableOrder.filter(key => tableQueues.has(key));
-
-  const roundRobin = [];
-  while (true) {
-    let addedInRound = false;
-    for (const tableKey of remainingTableOrder) {
-      const items = tableQueues.get(tableKey);
-      if (!items || !items.length) continue;
-      const item = items.shift();
-      if (item) {
-        roundRobin.push(item);
-        addedInRound = true;
-      }
-    }
-    if (!addedInRound) break;
-  }
-
-  const prioritizedOrder = [...protectedFirstTwo, ...roundRobin];
-
-  // Ajustes manuais continuam disponíveis, mas nunca podem alterar as duas
-  // primeiras posições. São aplicados somente a partir da terceira posição.
-  const mergedOrder = prioritizedOrder.slice();
-  for (const p of manual) {
-    const rawPosition = p.manual_position ?? (Number(p.manual_rank) / 1000);
-    const desired = Number(rawPosition);
-    const requestedIndex = (Number.isFinite(desired) ? desired : 3) - 1;
-    const minimumIndex = Math.min(2, mergedOrder.length);
-    const index = Math.max(minimumIndex, Math.min(mergedOrder.length, requestedIndex));
-    mergedOrder.splice(index, 0, p);
-  }
-
-  const ordered = mergedOrder.map((p, index) => {
-    const key = String(p.tab_number || '').trim().toUpperCase();
-    const count = key ? Number(songsByTab.get(key) || 0) : 0;
+    const locked = lockSet.has(p.id);
+    const manual = !locked && manualIds.has(p.id);
     return {
       ...p,
+      manual_position: manual ? manualPositionOf(p) : p.manual_position,
       position: index + 1,
-      round: manualIds.has(p.id) ? 'Manual' : 'Rodízio por mesa/comanda',
-      history_count: count,
-      wait_minutes: Number(p._waitMinutes || 0),
-      wait_priority: Boolean(p._waitPriority),
-      first_song_priority: Boolean(key) && Number(p._priorityCount ?? count) === 0 && index >= 2 && !manualIds.has(p.id),
+      locked,
+      round: locked ? 'Próximas 3 (travada)' : manual ? 'Manual' : 'Rodízio por mesa',
+      history_count: key ? Number(songsByTab.get(key) || 0) : 0,
+      wait_minutes: Number.isFinite(createdMs) ? Math.max(0, Math.floor((nowMs - createdMs) / 60000)) : 0,
+      wait_priority: false,
+      first_song_priority: Boolean(key) && ahead === 0 && !locked && !manual,
       participants: (participantMap.get(p.id) || []).map(m => m.name)
     };
   });
-  const last = sungRows.sort((a, b) => new Date(b.sung_at || b.created_at) - new Date(a.sung_at || a.created_at))[0] || null;
+  const last = sungRows.slice().sort((a, b) => new Date(b.sung_at || b.created_at) - new Date(a.sung_at || a.created_at))[0] || null;
   const clean = p => p ? ({ id: p.id, table_number: p.table_number, tab_number: p.tab_number, p1: p.p1, p2: p.p2, p3: p.p3, song: p.song, status: p.status, created_at: p.created_at, started_at: p.started_at, sung_at: p.sung_at, hide_on_screen: Boolean(p.hide_on_screen), wait_minutes: Number(p.wait_minutes || 0), wait_priority: Boolean(p.wait_priority), history_count: Number(p.history_count || 0), first_song_priority: Boolean(p.first_song_priority) }) : null;
   const sung = sungRows
     .slice()
     .sort((a, b) => new Date(b.sung_at || b.created_at) - new Date(a.sung_at || a.created_at))
     .map(clean);
-  return { current: clean(current), last: clean(last), queue: ordered, sung, manualMode: Boolean(state?.manual_mode), manualCount: manual.length, automaticActive: true };
+  return { current: clean(current), last: clean(last), queue: ordered, sung, manualMode: Boolean(state?.manual_mode), manualCount: manualIds.size, lockedCount: lock.length, startedCount, automaticActive: true };
+}
+
+// O ADM pode mover qualquer música para qualquer posição (inclusive 1ª–3ª).
+async function adminMoveInQueue(event, presentationId, requestedPosition, admin) {
+  const q = await queueForEvent(event);
+  const ids = q.queue.map(x => x.id);
+  if (!ids.includes(presentationId)) throw new Error('Apresentação não encontrada na fila.');
+  const position = Math.max(1, Math.min(ids.length, Math.round(Number(requestedPosition))));
+  const stateNow = await readQueueLock(event.id);
+  const lock = q.queue.filter(x => x.locked).map(x => x.id);
+  const pins = {};
+  for (const [pid, pin] of Object.entries(stateNow.pins)) if (ids.includes(pid)) pins[pid] = pin;
+  delete pins[presentationId];
+  const wasLocked = lock.includes(presentationId);
+  const newOrder = ids.filter(x => x !== presentationId);
+  newOrder.splice(position - 1, 0, presentationId);
+
+  let newLock;
+  if (position <= Math.max(QUEUE_LOCK_SIZE, lock.length)) {
+    // Entrou nas posições travadas: trava exatamente a ordem que o ADM montou.
+    // Quem foi empurrado continua travado (não perde o lugar para o rodízio).
+    const size = Math.min(newOrder.length, Math.max(QUEUE_LOCK_SIZE, wasLocked ? lock.length : lock.length + 1));
+    newLock = newOrder.slice(0, size);
+    for (const pid of newLock) delete pins[pid];
+  } else {
+    newLock = lock.filter(pid => pid !== presentationId);
+    pins[presentationId] = { position, started: q.startedCount };
+  }
+  await writeQueueLock(event.id, { ids: newLock, pins });
+  await audit(admin.display_name, 'QUEUE_MANUAL_MOVE', { presentation_id: presentationId, position, locked: newLock.includes(presentationId) }, event.id);
+  return { position };
+}
+
+// Remove o ajuste manual e devolve a música ao rodízio automático.
+async function adminUnpinInQueue(event, presentationId) {
+  const stateNow = await readQueueLock(event.id);
+  const pins = { ...stateNow.pins };
+  delete pins[presentationId];
+  await writeQueueLock(event.id, { ids: stateNow.ids.filter(pid => pid !== presentationId), pins });
 }
 
 // Shared response helpers used by the administrator dashboard and queue actions.
@@ -1037,8 +1093,8 @@ async function handleAdmin(action, body, req) {
       }
     }
     if (!presentationId || !Number.isInteger(position) || position < 1) throw new Error('Não foi possível identificar a apresentação movida.');
-    const { data, error } = await db().rpc('bj_queue_pin_position', { p_event_id: event.id, p_presentation_id: presentationId, p_position: position, p_actor: admin.display_name });
-    if (error) throw error; return { ok: true, ...(await adminQueue(event)), result: data };
+    const result = await adminMoveInQueue(event, presentationId, position, admin);
+    return { ok: true, ...(await adminQueue(event)), result };
   }
   if (action === 'admin.queue.auto') {
     const event = await eventForPublic(); if (!event) throw new Error('Não existe evento ativo.');
@@ -1049,7 +1105,9 @@ async function handleAdmin(action, body, req) {
   if (action === 'admin.queue.unpin') {
     const event = await eventForPublic(); if (!event) throw new Error('Não existe evento ativo.');
     const { data, error } = await db().rpc('bj_queue_unpin_position', { p_event_id: event.id, p_presentation_id: text(body.id), p_actor: admin.display_name });
-    if (error) throw error; return { ok: true, ...(await adminQueue(event)), result: data };
+    if (error) throw error;
+    await adminUnpinInQueue(event, text(body.id));
+    return { ok: true, ...(await adminQueue(event)), result: data };
   }
   if (action === 'admin.queue.startNext') {
     const event = await eventForPublic();
@@ -1094,12 +1152,11 @@ async function handleAdmin(action, body, req) {
   }
   if (action === 'admin.queue.move') {
     const event = await eventForPublic(); if (!event) throw new Error('Não existe evento ativo.');
-    const q = await adminQueue(event);
-    if (!q.queue.some(x => x.id === text(body.id))) throw new Error('Apresentação não encontrada na fila.');
     const requestedPosition = Number(body.position);
     if (!Number.isInteger(requestedPosition) || requestedPosition < 1) throw new Error('Informe uma posição válida.');
-    const { error } = await db().rpc('bj_queue_pin_position', { p_event_id: event.id, p_presentation_id: text(body.id), p_position: requestedPosition, p_actor: admin.display_name });
-    if (error) throw error; return { ok: true, ...(await adminQueue(event)) };
+    // O ADM pode mover para qualquer posição, inclusive para as 3 primeiras.
+    await adminMoveInQueue(event, text(body.id), requestedPosition, admin);
+    return { ok: true, ...(await adminQueue(event)) };
   }
   if (action === 'admin.presentation.action') {
     const op = String(body.operation || '').toUpperCase();
