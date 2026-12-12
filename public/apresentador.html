@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#080808"><meta name="robots" content="noindex,nofollow"><title>Apresentador • Karaokê BLACK JACK</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Anton&family=Montserrat:wght@400;500;600;700;800&family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet"><style>
+:root{--gold:#c8922a;--gold2:#e4b75d;--line:#373737}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at top,#241b0c 0,#080808 54%);color:#fff;font:14px Montserrat,Arial,sans-serif}
+.wrap{width:min(640px,100%);margin:auto;padding:max(14px,env(safe-area-inset-top)) 14px 30px}
+.top{display:flex;align-items:center;gap:12px;padding:6px 2px 12px;border-bottom:1px solid #3a2d17}
+.top img{width:52px;height:52px;object-fit:contain}
+.top .t1{font:22px Anton;color:var(--gold2);letter-spacing:1px;line-height:1}
+.top .t2{font:600 10px Montserrat;letter-spacing:2.5px;color:#aaa;margin-top:4px}
+.live{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:10px;font-weight:800;letter-spacing:1px;color:#9de1b7;white-space:nowrap}
+.live:before{content:"";width:8px;height:8px;border-radius:50%;background:#55c58a;box-shadow:0 0 10px #55c58a;animation:pulse 1.6s ease-in-out infinite}
+.live.off{color:#ff9b9b}.live.off:before{background:#e36b6b;box-shadow:0 0 10px #e36b6b;animation:none}
+@keyframes pulse{50%{opacity:.35}}
+.event{margin:12px 2px 4px;font:17px Anton;color:#fff;letter-spacing:.5px}
+.event small{display:block;font:600 11px Montserrat;color:#aaa;letter-spacing:.5px;margin-top:3px}
+.label{margin:16px 2px 8px;color:var(--gold2);font-size:11px;font-weight:800;letter-spacing:1.5px}
+.now{border:2px solid var(--gold);border-radius:16px;padding:16px;background:linear-gradient(150deg,#34240e,#17120a);box-shadow:0 0 28px #c8922a25}
+.now .song{font:26px Anton;line-height:1.1;overflow-wrap:anywhere}
+.now .people{margin-top:8px;font-size:15px;font-weight:700;color:#f3d18b}
+.now .table{margin-top:6px;font-size:12px;font-weight:800;color:#ccc;letter-spacing:.5px}
+.empty{padding:16px;border:1px dashed #444;border-radius:14px;color:#999;text-align:center}
+.item{display:grid;grid-template-columns:46px minmax(0,1fr);gap:12px;align-items:center;padding:13px 14px;margin:8px 0;border:1px solid #393939;border-radius:14px;background:linear-gradient(145deg,#1d1d1d,#121212);transition:transform .35s ease,opacity .35s ease}
+.item.next{border-color:#8e672b;background:linear-gradient(145deg,#2b2110,#15110b)}
+.item.enter{animation:enter .45s ease both}
+@keyframes enter{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.pos{font:30px Anton;color:var(--gold2);text-align:center;line-height:1}
+.item .song{font-size:16px;font-weight:800;line-height:1.3;overflow-wrap:anywhere}
+.item .people{font-size:13px;color:#ddd;margin-top:4px;overflow-wrap:anywhere}
+.meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+.tag{font-size:10px;font-weight:800;letter-spacing:.5px;padding:3px 8px;border-radius:20px;background:#2a2a2a;color:#ccc}
+.tag.gold{background:#4b3512;color:#ffe0a0}.tag.green{background:#1f4a35;color:#b8f1cc}.tag.red{background:#4b2727;color:#ffc3c3}
+.more{margin-top:10px;text-align:center;color:#999;font-size:12px}
+.foot{margin-top:22px;text-align:center;color:#666;font-size:10px;letter-spacing:1px}
+@media(max-width:380px){.now .song{font-size:22px}.item{grid-template-columns:38px minmax(0,1fr);padding:11px}.pos{font-size:26px}}
+</style></head><body><main class="wrap">
+<header class="top"><img src="/assets/logo-original.png" alt="" onerror="this.style.display='none'"><div><div class="t1">KARAOKÊ BLACK JACK</div><div class="t2">TELA DO APRESENTADOR</div></div><div class="live off" id="live">CONECTANDO</div></header>
+<div class="event" id="event">Carregando…</div>
+<div class="label">🎤 TOCANDO AGORA</div>
+<div id="now"><div class="empty">—</div></div>
+<div class="label" id="nextLabel">PRÓXIMAS MÚSICAS</div>
+<div id="list"><div class="empty">Carregando a fila…</div></div>
+<div class="more" id="more"></div>
+<div class="foot" id="updated">Atualiza sozinho a cada 3 segundos</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SHOW=8;let lastSignature='';let shownIds=new Set();
+function people(p){return (p.people||[]).join(' • ')}
+function card(p,i){
+ const tags=[`<span class="tag">MESA ${esc(p.table_number??'—')}</span>`];
+ if(p.locked)tags.push('<span class="tag gold">🔒 CONFIRMADA</span>');
+ if(p.first_song)tags.push('<span class="tag green">1ª VEZ CANTANDO</span>');
+ if(p.hidden_on_screen)tags.push('<span class="tag red">NÃO APARECE NO TELÃO</span>');
+ const key=`${p.song}|${people(p)}|${p.table_number}`;
+ const isNew=!shownIds.has(key);
+ return {key,html:`<article class="item ${i===0?'next':''} ${isNew?'enter':''}"><div class="pos">${i+1}º</div><div><div class="song">${esc(p.song)}</div><div class="people">${esc(people(p))}</div><div class="meta">${tags.join('')}</div></div></article>`};
+}
+function render(x){
+ $('event').innerHTML=x.event?`${esc(x.event)}${x.presenter?`<small>Apresentador: ${esc(x.presenter)}</small>`:''}`:'Nenhuma noite em andamento';
+ $('now').innerHTML=x.current?`<div class="now"><div class="song">${esc(x.current.song)}</div><div class="people">${esc(people(x.current))}</div><div class="table">MESA ${esc(x.current.table_number??'—')}</div></div>`:'<div class="empty">Nenhuma música tocando agora.</div>';
+ const q=(x.queue||[]).slice(0,SHOW);
+ $('nextLabel').textContent=`PRÓXIMAS MÚSICAS${x.total?` • ${x.total} NA FILA`:''}`;
+ const sig=JSON.stringify([x.current,q]);
+ if(sig!==lastSignature){
+  const cards=q.map(card);
+  $('list').innerHTML=cards.length?cards.map(c=>c.html).join(''):'<div class="empty">A fila está vazia.</div>';
+  shownIds=new Set(cards.map(c=>c.key));
+  lastSignature=sig;
+ }
+ $('more').textContent=x.total>SHOW?`+ ${x.total-SHOW} música(s) depois destas`:'';
+}
+async function tick(){
+ try{
+  const r=await fetch('/api/',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'public.presenterQueue'})});
+  const x=await r.json();if(!r.ok||x.ok===false)throw Error(x.error||'Falha');
+  render(x);
+  $('live').textContent='AO VIVO';$('live').classList.remove('off');
+  $('updated').textContent=`Atualizado às ${new Date().toLocaleTimeString('pt-BR')} • atualiza sozinho a cada 3 segundos`;
+ }catch(e){$('live').textContent='SEM CONEXÃO';$('live').classList.add('off')}
+}
+// Mantém a tela do celular acesa enquanto a página estiver aberta.
+let wakeLock=null;async function keepAwake(){try{if('wakeLock' in navigator&&!document.hidden)wakeLock=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();keepAwake()}});
+tick();keepAwake();setInterval(()=>{if(!document.hidden)tick()},3000);
+</script></body></html>

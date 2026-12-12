@@ -587,13 +587,59 @@ async function saveScreenAwardsList(items) {
   return clean;
 }
 
+// ---------------------------------------------------------------------------
+// FELIZ ANIVERSÁRIO NO TELÃO (patch 2.5.5)
+// O ADM cadastra 1 ou mais aniversariantes e dá play. A tela fica no telão
+// até o ADM parar ou iniciar a próxima música.
+// ---------------------------------------------------------------------------
+const BIRTHDAY_MAX_NAMES = 8;
+function cleanBirthdayNames(list) {
+  const source = Array.isArray(list) ? list : String(list || '').split(/\n|,/);
+  const seen = new Set();
+  const names = [];
+  for (const raw of source) {
+    const name = text(raw).replace(/\s+/g, ' ').slice(0, 60);
+    const key = norm(name);
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  return names.slice(0, BIRTHDAY_MAX_NAMES);
+}
+async function getBirthdayState() {
+  const { data, error } = await db().from('settings').select('value').eq('key', 'screen_birthday_state').maybeSingle();
+  if (error) throw error;
+  let value = data?.value;
+  if (typeof value === 'string') { try { value = JSON.parse(value); } catch { value = null; } }
+  const names = cleanBirthdayNames(value?.names);
+  return { active: value?.active === true && names.length > 0, names, sequence: Number(value?.sequence || 0), updated_at: value?.updated_at || null };
+}
+async function saveBirthdayState(next) {
+  const payload = { active: next.active === true, names: cleanBirthdayNames(next.names), sequence: Number(next.sequence || Date.now()), updated_at: new Date().toISOString() };
+  const { error } = await db().from('settings').upsert({ key: 'screen_birthday_state', value: payload }, { onConflict: 'key' });
+  if (error) throw error;
+  return payload;
+}
+// Ao voltar para a música, a tela de aniversário sai automaticamente.
+async function stopBirthdayIfActive(actor) {
+  try {
+    const current = await getBirthdayState();
+    if (!current.active) return;
+    await saveBirthdayState({ ...current, active: false, sequence: Date.now() });
+    await audit(actor, 'SCREEN_BIRTHDAY_HIDDEN', { names: current.names, reason: 'MUSIC_STARTED' });
+  } catch (error) {
+    console.error('Falha ao encerrar a tela de aniversário:', error?.message || error);
+  }
+}
+
 async function screenStatus() {
-  const [thanksSetting, thanksEvents, latest, awardsState, specialWelcomeState] = await Promise.all([
+  const [thanksSetting, thanksEvents, latest, awardsState, specialWelcomeState, birthdayState] = await Promise.all([
     db().from('settings').select('value').eq('key', 'screen_thanks_active').maybeSingle(),
     upcomingCalendarEvents(true, 3),
     latestEvent(),
     getScreenAwardsState(),
-    getSpecialWelcomeState()
+    getSpecialWelcomeState(),
+    getBirthdayState()
   ]);
   if (thanksSetting.error) throw thanksSetting.error;
   const thanksActive = thanksSetting.data?.value === true;
@@ -602,7 +648,7 @@ async function screenStatus() {
   const event = latest && latest.status !== 'FINISHED' ? latest : null;
   if (!event) {
     const upcomingEvents = await upcomingCalendarEvents(Boolean(latest && latest.status === 'FINISHED'), 3);
-    return { ok: true, event: null, eventId: null, capacity: 0, available: 0, queueCount: 0, current: null, last: null, next: null, queue: [], raffle: null, awards: awardsState, specialWelcome: specialWelcomeState, welcome: false, thanksActive, thanksEvents, showUpcoming: true, upcomingEvents };
+    return { ok: true, event: null, eventId: null, capacity: 0, available: 0, queueCount: 0, current: null, last: null, next: null, queue: [], raffle: null, awards: { ...awardsState, active: false }, specialWelcome: specialWelcomeState, birthday: birthdayState, welcome: false, thanksActive, thanksEvents, showUpcoming: true, upcomingEvents };
   }
   const [q, calendarEvent, startedResult] = await Promise.all([
     queueForEvent(event),
@@ -658,12 +704,43 @@ async function screenStatus() {
     last: publicPresentation(q.sung.find(x => !x.hide_on_screen) || (q.last?.hide_on_screen ? null : q.last)),
     next: publicPresentation(q.queue.find(x => !x.hide_on_screen)),
     raffle: rafflePayload,
-    awards: awardsState,
+    awards: { ...awardsState, active: false },
     specialWelcome: specialWelcomeState,
+    birthday: birthdayState,
     thanksActive,
     thanksEvents
   };
 }
+// ---------------------------------------------------------------------------
+// TELA DO APRESENTADOR (/apresentador) — patch 2.5.5
+// Mostra a música tocando e as próximas da fila, na mesma ordem do ADM.
+// ---------------------------------------------------------------------------
+async function presenterQueue() {
+  const latest = await latestEvent();
+  const event = latest && latest.status !== 'FINISHED' ? latest : null;
+  if (!event) return { ok: true, event: null, status: latest?.status || 'NO_EVENT', current: null, queue: [], total: 0, updated_at: new Date().toISOString() };
+  const [q, calendarEvent] = await Promise.all([queueForEvent(event), calendarEventForDate()]);
+  const item = p => ({
+    position: p.position ?? null,
+    song: p.song,
+    people: [p.p1, p.p2, p.p3].filter(Boolean),
+    table_number: p.table_number,
+    locked: Boolean(p.locked),
+    hidden_on_screen: Boolean(p.hide_on_screen),
+    first_song: Boolean(p.first_song_priority)
+  });
+  return {
+    ok: true,
+    event: calendarEvent?.title || event.name,
+    presenter: calendarEvent?.presenter_name || '',
+    status: event.status,
+    current: q.current ? item(q.current) : null,
+    queue: q.queue.slice(0, 10).map(item),
+    total: q.queue.length,
+    updated_at: new Date().toISOString()
+  };
+}
+
 async function listTabs(event) {
   if (!event) return [];
   const [{ data: releases, error: re }, { data: tabs, error: te }, { data: presentations, error: pe }] = await Promise.all([
@@ -823,6 +900,22 @@ async function handleAdmin(action, body, req) {
       await audit(admin.display_name, 'SCREEN_SPECIAL_WELCOME_HIDDEN', { type: current.type });
     }
     return { ok: true, state };
+  }
+  if (action === 'admin.screen.birthday') {
+    assertFull(admin);
+    if (typeof body.active !== 'boolean') return { ok: true, birthday: await getBirthdayState() };
+    const current = await getBirthdayState();
+    if (body.active) {
+      const names = cleanBirthdayNames(body.names ?? current.names);
+      if (!names.length) throw new Error('Informe o nome de pelo menos um aniversariante.');
+      const birthday = await saveBirthdayState({ active: true, names, sequence: Date.now() });
+      await audit(admin.display_name, 'SCREEN_BIRTHDAY_SHOWN', { names });
+      return { ok: true, birthday };
+    }
+    const names = body.names !== undefined ? cleanBirthdayNames(body.names) : current.names;
+    const birthday = await saveBirthdayState({ active: false, names, sequence: Date.now() });
+    await audit(admin.display_name, 'SCREEN_BIRTHDAY_HIDDEN', { names });
+    return { ok: true, birthday };
   }
   if (action === 'admin.screen.awards.get') {
     assertFull(admin);
@@ -1130,6 +1223,7 @@ async function handleAdmin(action, body, req) {
 
     const next = q.queue[0] || null;
     let startedNext = false;
+    if (next) await stopBirthdayIfActive(admin.display_name);
     if (next) {
       const { error: startError } = await db().rpc('bj_presentation_action', {
         p_action: 'START',
@@ -1162,6 +1256,7 @@ async function handleAdmin(action, body, req) {
     const op = String(body.operation || '').toUpperCase();
     if (!['START', 'SUNG', 'CANCEL'].includes(op)) throw new Error('Operação inválida.');
     if (op === 'CANCEL' && body.confirmed !== true) throw new Error('Confirme o cancelamento.');
+    if (op === 'START') await stopBirthdayIfActive(admin.display_name);
     const { data, error } = await db().rpc('bj_presentation_action', { p_action: op, p_presentation_id: text(body.id), p_actor: admin.display_name });
     if (error) throw error; const event = await eventForPublic(); return { ok: true, result: data, ...(await adminQueue(event)), dashboard: await dashboard() };
   }
@@ -1463,6 +1558,7 @@ export default async function handler(req) {
     }
     if (action === 'public.status') return json(200, await publicStatus(body.token));
     if (action === 'public.screenStatus') return json(200, await screenStatus());
+    if (action === 'public.presenterQueue') return json(200, await presenterQueue());
     if (action === 'public.lookupTab') return json(200, await lookupTab(body.token, body.tab));
     if (action === 'public.identifyTab') return json(200, await identifyTab(body));
     if (action === 'public.register') return json(200, await registerPresentation(body));
