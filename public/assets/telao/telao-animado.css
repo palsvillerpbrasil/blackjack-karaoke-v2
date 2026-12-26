@@ -1,0 +1,120 @@
+/* TELÃO ANIMADO + TELA SEMPRE LIGADA (patch 2.5.6)
+   Arquivo novo: só acrescenta animações por cima do telao.html.
+   As animações ficam ligadas mesmo com "reduzir movimento" no aparelho,
+   porque esta página é uma tela de exibição e precisa de movimento contínuo. */
+
+/* ---------- Fundo em vídeo (também sinaliza "reprodução" para a TV) ---------- */
+.bwt-video{position:fixed;left:0;top:0;width:100vw;height:100vh;object-fit:cover;z-index:-1;pointer-events:none;background:transparent}
+
+/* ---------- Partículas douradas sobre todas as telas ---------- */
+.bwt-dust{position:fixed;left:0;top:0;right:0;bottom:0;z-index:95;overflow:hidden;pointer-events:none}
+.bwt-dust i{position:absolute;bottom:-3vh;border-radius:50%;background:#f6d58a;box-shadow:0 0 10px 2px #e4b75d70;opacity:0;animation:bwtDust 18s linear infinite;will-change:transform,opacity}
+@keyframes bwtDust{0%{transform:translate3d(0,0,0);opacity:0}12%{opacity:.6}50%{transform:translate3d(2.5vw,-54vh,0);opacity:.35}88%{opacity:.5}100%{transform:translate3d(-1vw,-108vh,0);opacity:0}}
+
+/* ---------- Painel da fila ---------- */
+.brand img{animation:bwtLogo 6s ease-in-out infinite}
+@keyframes bwtLogo{0%,100%{transform:scale(1)}50%{transform:scale(1.045)}}
+.brand .karaoke{padding-top:.22em;margin-top:-.22em;background:linear-gradient(105deg,#f0c76d 0 42%,#fffbe9 50%,#f0c76d 58% 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:bwtTitle 7s ease-in-out infinite}
+@keyframes bwtTitle{0%,35%{background-position:100% 0}85%,100%{background-position:0 0}}
+.queue-count:before{animation:bwtDot 1.8s ease-in-out infinite}
+@keyframes bwtDot{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.65)}}
+.slot{position:relative;isolation:isolate}
+.bwt-card{position:absolute;left:0;top:0;right:0;bottom:0;border-radius:16px;overflow:hidden;pointer-events:none;z-index:-1}
+.bwt-sheen{position:absolute;top:0;bottom:0;left:0;width:45%;background:linear-gradient(100deg,transparent,#f0c76d1c 50%,transparent);transform:translate3d(-110%,0,0);animation:bwtSheen 9s ease-in-out infinite}
+.slot:nth-child(2) .bwt-sheen{animation-delay:.7s;background:linear-gradient(100deg,transparent,#ffe1973a 50%,transparent)}
+.slot:nth-child(3) .bwt-sheen{animation-delay:1.4s}
+@keyframes bwtSheen{0%,20%{transform:translate3d(-110%,0,0)}65%,100%{transform:translate3d(330%,0,0)}}
+.bwt-glow{position:absolute;left:0;right:0;top:0;bottom:0;background:radial-gradient(ellipse at 50% 0,#f0c76d38,transparent 65%);animation:bwtGlow 4.5s ease-in-out infinite}
+@keyframes bwtGlow{0%,100%{opacity:.25}50%{opacity:1}}
+.bwt-edge{position:absolute;left:0;height:3px;width:40%;background:linear-gradient(90deg,transparent,#ffe9b4,transparent);animation:bwtEdge 5s linear infinite}
+.bwt-edge.t{top:0}.bwt-edge.b{bottom:0;animation-direction:reverse}
+@keyframes bwtEdge{from{transform:translate3d(-100%,0,0)}to{transform:translate3d(250%,0,0)}}
+.bwt-eq{position:absolute;left:5%;right:5%;bottom:0;height:26%;display:flex;align-items:flex-end;opacity:0;transition:opacity 1.2s}
+.bwt-playing .bwt-eq{opacity:.42}
+.bwt-eq i{flex:1;height:100%;margin:0 .22vw;border-radius:3px 3px 0 0;background:linear-gradient(#ffe39c,#c8922a 45%,#c8922a10);transform:scaleY(.1);transform-origin:50% 100%}
+.bwt-eq i:nth-child(3n+1){animation:bwtBarA 1.7s ease-in-out infinite}
+.bwt-eq i:nth-child(3n+2){animation:bwtBarB 2.1s ease-in-out infinite}
+.bwt-eq i:nth-child(3n){animation:bwtBarC 1.4s ease-in-out infinite}
+@keyframes bwtBarA{0%,100%{transform:scaleY(.14)}30%{transform:scaleY(.72)}55%{transform:scaleY(.32)}78%{transform:scaleY(.95)}}
+@keyframes bwtBarB{0%,100%{transform:scaleY(.4)}25%{transform:scaleY(.12)}50%{transform:scaleY(.82)}75%{transform:scaleY(.28)}}
+@keyframes bwtBarC{0%,100%{transform:scaleY(.22)}40%{transform:scaleY(.6)}70%{transform:scaleY(.1)}}
+.bwt-change{animation:bwtChange .9s cubic-bezier(.2,.8,.25,1) both}
+.people.bwt-change{animation-delay:.12s}.table.bwt-change{animation-delay:.22s}
+@keyframes bwtChange{from{opacity:0;transform:translate3d(0,26px,0)}to{opacity:1;transform:none}}
+.bwt-pop{animation:bwtPop .7s cubic-bezier(.2,1.5,.4,1)}
+@keyframes bwtPop{0%{transform:scale(1)}40%{transform:scale(1.28)}100%{transform:scale(1)}}
+
+/* ---------- Boas-vindas ---------- */
+.welcome-screen .welcome-art{animation:none}
+.bww{position:absolute;z-index:3;left:50%;top:50%;width:min(100vw,177.68vh);height:min(100vh,56.28vw);transform:translate(-50%,-50%);overflow:hidden}
+.bww>*,.bww-cam>*{position:absolute}
+.bww-cam{left:0;top:0;width:100%;height:100%;animation:bwwCam 18s ease-in-out infinite alternate}
+@keyframes bwwCam{from{transform:scale(1)}to{transform:scale(1.022)}}
+.bww-full{left:0;top:0;width:100%;height:100%;display:block}
+.bww-curtain{left:0;top:0;width:100%;height:100%;background:#050505;animation:bwwCurtain 2.4s ease-out both}
+@keyframes bwwCurtain{from{opacity:1}to{opacity:0}}
+
+.bww-beam{width:26%;height:120%;top:-12%;background:url(/assets/telao/feixe.webp) center/100% 100% no-repeat;transform-origin:50% 0}
+.bww-beam.a{left:-10%;animation:bwwBeamL 9s ease-in-out infinite alternate}
+.bww-beam.b{left:6%;animation:bwwBeamL 13s ease-in-out -5s infinite alternate-reverse}
+.bww-beam.c{right:-10%;animation:bwwBeamR 10s ease-in-out infinite alternate}
+.bww-beam.d{right:6%;animation:bwwBeamR 14s ease-in-out -6s infinite alternate-reverse}
+@keyframes bwwBeamL{from{transform:rotate(-4deg);opacity:.35}to{transform:rotate(-40deg);opacity:.85}}
+@keyframes bwwBeamR{from{transform:rotate(4deg);opacity:.35}to{transform:rotate(40deg);opacity:.85}}
+
+.bww-ring{left:26%;top:-10%;width:48%;height:85.3%;border:2px solid #ffd27a;border-radius:50%;box-shadow:0 0 22px #e4a03c60,inset 0 0 22px #e4a03c40;opacity:0;animation:bwwRing 7.5s ease-out infinite}
+.bww-ring.r2{animation-delay:2.5s}.bww-ring.r3{animation-delay:5s}
+@keyframes bwwRing{0%{transform:scale(.5);opacity:0}15%{opacity:.5}100%{transform:scale(1.75);opacity:0}}
+
+.bww-star{left:57.9%;top:5.5%;width:0;height:0;animation:bwwStar 5s ease-in-out 1.5s infinite}
+.bww-star:before,.bww-star:after{content:"";position:absolute;left:-7vw;top:-2px;width:14vw;height:4px;background:radial-gradient(ellipse,#fff 0,#ffdc8e 18%,transparent 70%)}
+.bww-star:after{transform:rotate(90deg)}
+@keyframes bwwStar{0%,55%,100%{transform:scale(.15) rotate(0);opacity:0}75%{transform:scale(1) rotate(28deg);opacity:1}}
+
+.bww-col{overflow:hidden}
+.bww-col i{position:absolute;left:0;top:0;width:100%;height:100%;animation-timing-function:step-end;animation-iteration-count:infinite;background-image:linear-gradient(transparent 0 24%,#ffbf55 24%);background-repeat:repeat-y}
+.bww-col .k1{animation-name:bwwEq1;animation-duration:1.5s}
+.bww-col .k2{animation-name:bwwEq2;animation-duration:1.9s}
+.bww-col .k3{animation-name:bwwEq3;animation-duration:1.3s}
+@keyframes bwwEq1{0%{transform:translateY(calc(var(--s)*6))}14%{transform:translateY(calc(var(--s)*4))}28%{transform:translateY(calc(var(--s)*1))}42%{transform:translateY(calc(var(--s)*3))}57%{transform:translateY(calc(var(--s)*5))}71%{transform:translateY(calc(var(--s)*2))}85%{transform:translateY(calc(var(--s)*4))}}
+@keyframes bwwEq2{0%{transform:translateY(calc(var(--s)*2))}16%{transform:translateY(calc(var(--s)*5))}33%{transform:translateY(calc(var(--s)*3))}50%{transform:translateY(0)}66%{transform:translateY(calc(var(--s)*2))}83%{transform:translateY(calc(var(--s)*6))}}
+@keyframes bwwEq3{0%{transform:translateY(calc(var(--s)*4))}20%{transform:translateY(calc(var(--s)*2))}40%{transform:translateY(calc(var(--s)*5))}60%{transform:translateY(calc(var(--s)*3))}80%{transform:translateY(calc(var(--s)*1))}}
+
+/* Textos: entram em sequência, ficam ~45 s e reentram suavemente (ciclo de 48 s) */
+.bww-t{left:0;top:0;width:100%;height:100%;opacity:0;animation-duration:48s;animation-iteration-count:infinite;animation-fill-mode:both;animation-timing-function:cubic-bezier(.16,.84,.3,1)}
+.bww-t img{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+.bww-w{overflow:visible}
+.bww-w1{-webkit-clip-path:inset(0 69.9% 0 0);clip-path:inset(0 69.9% 0 0)}
+.bww-w2{-webkit-clip-path:inset(0 52.6% 0 30.1%);clip-path:inset(0 52.6% 0 30.1%)}
+.bww-w3{-webkit-clip-path:inset(0 20% 0 47.4%);clip-path:inset(0 20% 0 47.4%)}
+.bww-w4{-webkit-clip-path:inset(0 0 0 80%);clip-path:inset(0 0 0 80%)}
+.bww-g1{-webkit-clip-path:inset(0 55% 0 0);clip-path:inset(0 55% 0 0)}
+.bww-g2{-webkit-clip-path:inset(0 0 0 45%);clip-path:inset(0 0 0 45%)}
+.bww-w{animation-name:bwwUp}
+.bww-w1{animation-delay:1.1s}.bww-w2{animation-delay:1.3s}.bww-w3{animation-delay:1.5s}.bww-w4{animation-delay:1.7s}
+.bww-g1{animation-name:bwwLeft;animation-delay:2.3s}
+.bww-g2{animation-name:bwwRight;animation-delay:2.3s}
+.bww-tag{animation-name:bwwUp;animation-delay:3.5s}
+@keyframes bwwUp{0%{opacity:0;transform:translate3d(0,5%,0)}3%,96.5%{opacity:1;transform:none}98.5%,100%{opacity:0;transform:translate3d(0,-2.5%,0)}}
+@keyframes bwwLeft{0%{opacity:0;transform:translate3d(-14%,0,0)}3.4%,96.5%{opacity:1;transform:none}98.5%,100%{opacity:0;transform:translate3d(-4%,0,0)}}
+@keyframes bwwRight{0%{opacity:0;transform:translate3d(14%,0,0)}3.4%,96.5%{opacity:1;transform:none}98.5%,100%{opacity:0;transform:translate3d(4%,0,0)}}
+/* frase manuscrita: revelada da esquerda para a direita, como se fosse escrita */
+.bww-script{animation-name:bwwWrite;animation-delay:4.2s;animation-timing-function:ease-in-out}
+@keyframes bwwWrite{0%{opacity:1;-webkit-clip-path:inset(0 77% 0 0);clip-path:inset(0 77% 0 0)}5.5%,96.5%{opacity:1;-webkit-clip-path:inset(0 0 0 0);clip-path:inset(0 0 0 0)}98.5%,100%{opacity:0;-webkit-clip-path:inset(0 0 0 0);clip-path:inset(0 0 0 0)}}
+
+/* brilho que atravessa somente as letras douradas */
+.bww-shine{left:0;top:0;width:100%;height:100%;overflow:hidden;-webkit-mask:url(/assets/telao/boas-vindas-texto2.webp) 0 0/100% 100% no-repeat;mask:url(/assets/telao/boas-vindas-texto2.webp) 0 0/100% 100% no-repeat}
+.bww-shine i{position:absolute;left:0;top:35%;width:22%;height:28%;background:linear-gradient(105deg,transparent 15%,#fff8dfd9 50%,transparent 85%);transform:translate3d(-110%,0,0);animation:bwwShine 48s linear 2.3s infinite both}
+@keyframes bwwShine{0%,6%{transform:translate3d(-110%,0,0)}11%,26%{transform:translate3d(470%,0,0)}26.01%,28%{transform:translate3d(-110%,0,0)}33%,48%{transform:translate3d(470%,0,0)}48.01%,50%{transform:translate3d(-110%,0,0)}55%,70%{transform:translate3d(470%,0,0)}70.01%,72%{transform:translate3d(-110%,0,0)}77%,92%{transform:translate3d(470%,0,0)}92.01%,100%{transform:translate3d(-110%,0,0)}}
+
+/* ponto de luz percorrendo o arco abaixo do título */
+.bww-arcx{left:13.5%;top:58.4%;width:73%;height:4.4%;animation:bwwArcX 6s linear 3s infinite both}
+.bww-arcx i{position:absolute;left:0;top:0;width:100%;height:100%;animation:bwwArcY 6s linear 3s infinite both}
+.bww-arcx i:before{content:"";position:absolute;left:-7%;top:-1.1vw;width:14%;height:2.2vw;background:radial-gradient(ellipse,#fffbe6 0,#ffcf6b 14%,#ff9d2a55 35%,transparent 68%)}
+@keyframes bwwArcX{from{transform:translate3d(0,0,0)}to{transform:translate3d(100%,0,0)}}
+@keyframes bwwArcY{0%{transform:translate3d(0,100%,0);opacity:0;animation-timing-function:cubic-bezier(.33,.67,.67,1)}50%{transform:translate3d(0,0,0);opacity:1;animation-timing-function:cubic-bezier(.33,0,.67,.33)}100%{transform:translate3d(0,100%,0);opacity:0}}
+.bww-floor{left:10%;top:80%;width:80%;height:22%;background:radial-gradient(ellipse at 50% 60%,#ffb84a66,transparent 65%);animation:bwwFloor 4s ease-in-out infinite}
+@keyframes bwwFloor{0%,100%{opacity:.15}50%{opacity:.9}}
+
+/* ---------- Diagnóstico: aparece apenas em /telao.html?diagnostico=1 ---------- */
+.bwt-diag{position:fixed;left:1vw;bottom:1vh;z-index:99;padding:8px 12px;border-radius:8px;background:#000c;color:#fff;font:600 16px Arial,sans-serif;white-space:pre-line}
