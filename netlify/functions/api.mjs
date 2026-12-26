@@ -685,7 +685,7 @@ async function screenStatus() {
   const event = latest && latest.status !== 'FINISHED' ? latest : null;
   if (!event) {
     const upcomingEvents = await upcomingCalendarEvents(Boolean(latest && latest.status === 'FINISHED'), 3);
-    return { ok: true, event: null, eventId: null, capacity: 0, available: 0, queueCount: 0, current: null, last: null, next: null, queue: [], raffle: null, awards: { ...awardsState, active: false }, specialWelcome: specialWelcomeState, birthday: birthdayState, welcome: false, thanksActive, thanksEvents, showUpcoming: true, upcomingEvents };
+    return { ok: true, event: null, eventId: null, capacity: 0, available: 0, queueCount: 0, current: null, last: null, next: null, queue: [], raffle: null, awards: { ...awardsState, active: false }, specialWelcome: { ...specialWelcomeState, active: false }, birthday: birthdayState, welcome: false, thanksActive, thanksEvents, showUpcoming: true, upcomingEvents };
   }
   const [q, calendarEvent, startedResult] = await Promise.all([
     queueForEvent(event),
@@ -743,7 +743,7 @@ async function screenStatus() {
     raffle: rafflePayload,
     queueTicker: queueTickerState ? queueTickerPayload(queueTickerState, q.queue) : null,
     awards: { ...awardsState, active: false },
-    specialWelcome: specialWelcomeState,
+    specialWelcome: { ...specialWelcomeState, active: false },
     birthday: birthdayState,
     thanksActive,
     thanksEvents
