@@ -108,6 +108,59 @@ function buildWelcome(){
 }
 buildWelcome();
 
+/* ===== 4b. LETREIRO "MÚSICAS NA FILA" ===== */
+(function(){
+ var bar=el('div','bwl',doc.body);
+ el('div','bwl-line',bar);
+ var tag=el('div','bwl-tag',bar),ic=el('div','bwl-ic',tag);
+ for(var k=0;k<4;k++)el('i','',ic);
+ var tt=el('div','bwl-tt',tag);
+ el('b','',tt).textContent='MÚSICAS NA FILA';el('span','',tt).textContent='EM ORDEM ALEATÓRIA';
+ var view=el('div','bwl-view',bar),base=null,pending=null,running=false,lastShown=0,items=[],timer=null;
+ function close(){
+  if(!running)return;clearTimeout(timer);
+  bar.classList.remove('on');doc.body.classList.remove('bwl-open');
+  setTimeout(function(){view.innerHTML='';running=false},900);
+ }
+ function open(){
+  running=true;pending=null;lastShown=Date.now();view.innerHTML='';
+  var track=el('div','bwl-track',view);
+  function add(){items.forEach(function(it){
+   var c=el('div','bwl-item',track);
+   el('b','',c).textContent=it.name;el('span','',c).textContent=it.song;
+  })}
+  add();
+  /* com pouca gente na fila, repete para dar tempo de todo mundo ler */
+  if(items.length<4){add();add()}
+  bar.classList.add('on');doc.body.classList.add('bwl-open');
+  var from=view.offsetWidth,dist=from+track.scrollWidth,secs=dist/(window.innerWidth*.12);
+  track.style.transform='translate3d('+from+'px,0,0)';
+  setTimeout(function(){
+   track.style.transition='transform '+secs+'s linear';
+   track.style.transform='translate3d('+(from-dist)+'px,0,0)';
+   timer=setTimeout(close,secs*1000+200);
+  },900);
+ }
+ window.addEventListener('bj:status',function(ev){
+  var s=ev.detail||{},t=s.queueTicker;
+  /* telas especiais têm prioridade: o letreiro espera elas saírem */
+  var busy=!s.event||s.showUpcoming||s.raffle||s.thanksActive||(s.awards&&s.awards.active)||(s.specialWelcome&&s.specialWelcome.active)||(s.birthday&&s.birthday.active);
+  if(running&&busy){close();return}
+  if(!t)return;
+  if(!base){base={seq:t.sequence,slot:t.slot,min:t.interval_minutes};return}
+  if(t.sequence!==base.seq){base.seq=t.sequence;pending='manual'}
+  if(t.interval_minutes!==base.min){base.min=t.interval_minutes;base.slot=t.slot}
+  if(t.slot!==base.slot){
+   base.slot=t.slot;
+   /* não repete logo depois de o ADM ter mostrado pelo botão */
+   if(!pending&&Date.now()-lastShown>120000)pending='auto';
+  }
+  items=t.items||[];
+  if(!items.length){pending=null;return}
+  if(pending&&!running&&!busy)open();
+ });
+})();
+
 /* ===== 5. DIAGNÓSTICO: /telao.html?diagnostico=1 ===== */
 if(/[?&]diagnostico=1/.test(location.search)){
  var box=el('div','bwt-diag',doc.body),start=Date.now();

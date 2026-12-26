@@ -116,5 +116,29 @@
 .bww-floor{left:10%;top:80%;width:80%;height:22%;background:radial-gradient(ellipse at 50% 60%,#ffb84a66,transparent 65%);animation:bwwFloor 4s ease-in-out infinite}
 @keyframes bwwFloor{0%,100%{opacity:.15}50%{opacity:.9}}
 
+/* ---------- Letreiro "Músicas na fila" ---------- */
+.bwl{position:fixed;left:0;right:0;top:0;height:12vh;z-index:60;display:flex;align-items:stretch;overflow:hidden;visibility:hidden;transform:translate3d(0,-105%,0);background:linear-gradient(180deg,#1b1408,#0b0906);box-shadow:0 12px 40px #000c;transition:transform .8s cubic-bezier(.2,.85,.25,1),visibility 0s .8s}
+.bwl.on{visibility:visible;transform:none;transition:transform .8s cubic-bezier(.2,.85,.25,1),visibility 0s}
+.bwl-line{position:absolute;z-index:3;left:0;right:0;bottom:0;height:3px;background:linear-gradient(90deg,#c8922a,#ffe9b4 50%,#c8922a);transform:scaleX(0);transform-origin:0 50%;transition:transform 1.3s .35s cubic-bezier(.2,.8,.25,1)}
+.bwl.on .bwl-line{transform:scaleX(1)}
+.bwl-tag{position:relative;z-index:2;flex:none;display:flex;align-items:center;gap:1.1vw;padding:0 3.6vw 0 2.4vw;background:linear-gradient(120deg,#f4cf7c,#c8922a);color:#15110a;-webkit-clip-path:polygon(0 0,100% 0,calc(100% - 2vw) 100%,0 100%);clip-path:polygon(0 0,100% 0,calc(100% - 2vw) 100%,0 100%)}
+.bwl-ic{display:flex;align-items:flex-end;height:4.6vh;width:2.2vw}
+.bwl-ic i{flex:1;height:100%;margin:0 .1vw;border-radius:2px;background:#15110a;transform-origin:50% 100%;animation:bwtBarA 1.3s ease-in-out infinite}
+.bwl-ic i:nth-child(2){animation:bwtBarB 1.5s ease-in-out infinite}.bwl-ic i:nth-child(3){animation-duration:1.1s;animation-delay:-.5s}.bwl-ic i:nth-child(4){animation:bwtBarC 1.2s ease-in-out infinite}
+.bwl-tt{white-space:nowrap}
+.bwl-tt b{display:block;font:400 clamp(20px,4.4vh,60px)/1.15 Anton,Impact,sans-serif;letter-spacing:.06em}
+.bwl-tt span{display:block;font:800 clamp(9px,1.55vh,20px)/1.2 Montserrat,Arial,sans-serif;letter-spacing:.16em}
+.bwl-view{position:relative;flex:1;min-width:0;overflow:hidden;margin-left:-2vw}
+.bwl-track{position:absolute;left:0;top:0;height:100%;display:flex;align-items:center;white-space:nowrap;will-change:transform}
+.bwl-item{display:flex;align-items:center;flex:none;padding:0 2.6vw;position:relative}
+.bwl-item:after{content:"♪";position:absolute;right:-.8vw;color:#c8922a;font-size:3.4vh}
+.bwl-item:last-child:after{content:""}
+.bwl-item b{color:#f4cb72;font:400 clamp(22px,5.4vh,74px)/1.3 Anton,Impact,sans-serif;letter-spacing:.02em}
+.bwl-item span{margin-left:1.2vw;padding-left:1.2vw;border-left:2px solid #c8922a80;color:#fff;font:700 clamp(17px,3.9vh,54px)/1.3 Montserrat,Arial,sans-serif}
+.brand img{transition:opacity .6s}
+.bwl-open .brand img{opacity:0}
+.brand{transition:transform .8s}
+.bwl-open .brand{transform:translate3d(0,1.3vh,0)}
+
 /* ---------- Diagnóstico: aparece apenas em /telao.html?diagnostico=1 ---------- */
 .bwt-diag{position:fixed;left:1vw;bottom:1vh;z-index:99;padding:8px 12px;border-radius:8px;background:#000c;color:#fff;font:600 16px Arial,sans-serif;white-space:pre-line}

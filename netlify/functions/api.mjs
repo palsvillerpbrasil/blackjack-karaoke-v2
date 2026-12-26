@@ -632,14 +632,51 @@ async function stopBirthdayIfActive(actor) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// LETREIRO "MÚSICAS NA FILA" (patch 2.5.7)
+// Faixa no topo do telão, automática a cada X minutos ou pelo botão do ADM.
+// Os nomes saem embaralhados e sem posição, para não revelar a ordem da fila.
+// ---------------------------------------------------------------------------
+const QUEUE_TICKER_INTERVALS = [0, 5, 6, 7, 10, 15, 20, 30];
+const QUEUE_TICKER_DEFAULT = 7;
+async function getQueueTickerState() {
+  const { data, error } = await db().from('settings').select('value').eq('key', 'screen_queue_ticker').maybeSingle();
+  if (error) throw error;
+  let value = data?.value;
+  if (typeof value === 'string') { try { value = JSON.parse(value); } catch { value = null; } }
+  const interval = value?.interval_minutes;
+  return { interval_minutes: QUEUE_TICKER_INTERVALS.includes(interval) ? interval : QUEUE_TICKER_DEFAULT, sequence: Number(value?.sequence || 0) };
+}
+async function saveQueueTickerState(next) {
+  const payload = { interval_minutes: next.interval_minutes, sequence: next.sequence, updated_at: new Date().toISOString() };
+  const { error } = await db().from('settings').upsert({ key: 'screen_queue_ticker', value: payload }, { onConflict: 'key' });
+  if (error) throw error;
+  return { interval_minutes: payload.interval_minutes, sequence: payload.sequence };
+}
+// Músicas ocultas do telão continuam ocultas aqui também.
+function queueTickerItems(queue) {
+  const items = queue.filter(p => !p.hide_on_screen).map(p => ({ name: [p.p1, p.p2, p.p3].filter(Boolean).join(' • '), song: p.song }));
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = randomIndex(i + 1);
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+function queueTickerPayload(state, queue) {
+  const ms = state.interval_minutes * 60000;
+  return { ...state, slot: ms ? Math.floor(Date.now() / ms) : 0, items: queueTickerItems(queue) };
+}
+
 async function screenStatus() {
-  const [thanksSetting, thanksEvents, latest, awardsState, specialWelcomeState, birthdayState] = await Promise.all([
+  const [thanksSetting, thanksEvents, latest, awardsState, specialWelcomeState, birthdayState, queueTickerState] = await Promise.all([
     db().from('settings').select('value').eq('key', 'screen_thanks_active').maybeSingle(),
     upcomingCalendarEvents(true, 3),
     latestEvent(),
     getScreenAwardsState(),
     getSpecialWelcomeState(),
-    getBirthdayState()
+    getBirthdayState(),
+    // O letreiro é um extra: se a leitura falhar, o telão continua normalmente.
+    getQueueTickerState().catch(() => null)
   ]);
   if (thanksSetting.error) throw thanksSetting.error;
   const thanksActive = thanksSetting.data?.value === true;
@@ -704,6 +741,7 @@ async function screenStatus() {
     last: publicPresentation(q.sung.find(x => !x.hide_on_screen) || (q.last?.hide_on_screen ? null : q.last)),
     next: publicPresentation(q.queue.find(x => !x.hide_on_screen)),
     raffle: rafflePayload,
+    queueTicker: queueTickerState ? queueTickerPayload(queueTickerState, q.queue) : null,
     awards: { ...awardsState, active: false },
     specialWelcome: specialWelcomeState,
     birthday: birthdayState,
@@ -916,6 +954,27 @@ async function handleAdmin(action, body, req) {
     const birthday = await saveBirthdayState({ active: false, names, sequence: Date.now() });
     await audit(admin.display_name, 'SCREEN_BIRTHDAY_HIDDEN', { names });
     return { ok: true, birthday };
+  }
+  if (action === 'admin.screen.queueTicker') {
+    assertFull(admin);
+    const state = await getQueueTickerState();
+    if (body.interval !== undefined) {
+      const interval = Number(body.interval);
+      if (!QUEUE_TICKER_INTERVALS.includes(interval)) throw new Error('Escolha um intervalo da lista.');
+      const ticker = await saveQueueTickerState({ ...state, interval_minutes: interval });
+      await audit(admin.display_name, 'SCREEN_QUEUE_TICKER_INTERVAL', { interval_minutes: interval });
+      return { ok: true, ticker };
+    }
+    if (body.show === true) {
+      const latest = await latestEvent();
+      const q = await queueForEvent(latest && latest.status !== 'FINISHED' ? latest : null);
+      const count = queueTickerItems(q.queue).length;
+      if (!count) throw new Error('Não há músicas na fila para mostrar agora.');
+      const ticker = await saveQueueTickerState({ ...state, sequence: Date.now() });
+      await audit(admin.display_name, 'SCREEN_QUEUE_TICKER_SHOWN', { count });
+      return { ok: true, ticker, count };
+    }
+    return { ok: true, ticker: state };
   }
   if (action === 'admin.screen.awards.get') {
     assertFull(admin);
