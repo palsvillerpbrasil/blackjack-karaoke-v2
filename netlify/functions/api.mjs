@@ -667,6 +667,40 @@ function queueTickerPayload(state, queue) {
   return { ...state, slot: ms ? Math.floor(Date.now() / ms) : 0, items: queueTickerItems(queue) };
 }
 
+// ---------------------------------------------------------------------------
+// VOLTAR DO SORTEIO PARA A FILA (patch 2.5.8)
+// Tira o sorteio do telão sem apagar os vencedores do histórico.
+// ---------------------------------------------------------------------------
+async function hiddenRaffleId() {
+  const { data, error } = await db().from('settings').select('value').eq('key', 'screen_raffle_hidden').maybeSingle();
+  if (error) throw error;
+  return typeof data?.value === 'string' ? data.value : '';
+}
+async function hideRaffleFromScreen(event, actor, reason) {
+  if (!event) return false;
+  const { data: raffle, error } = await db().from('raffles').select('id,status,results_ready').eq('event_id', event.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
+  if (error) throw error;
+  if (!raffle || (await hiddenRaffleId()) === raffle.id) return false;
+  const { error: hideError } = await db().from('settings').upsert({ key: 'screen_raffle_hidden', value: raffle.id }, { onConflict: 'key' });
+  if (hideError) throw hideError;
+  if (raffle.status === 'RUNNING') {
+    // Com vencedores gravados, o sorteio vale. Sem eles, travou no meio e é cancelado.
+    const patch = raffle.results_ready ? { status: 'FINISHED', finished_at: new Date().toISOString() } : { status: 'CANCELLED' };
+    const { error: statusError } = await db().from('raffles').update(patch).eq('id', raffle.id).eq('status', 'RUNNING');
+    if (statusError) throw statusError;
+  }
+  await audit(actor, 'SCREEN_RAFFLE_HIDDEN', { raffle_id: raffle.id, reason }, event.id);
+  return true;
+}
+// Ao iniciar uma música, o sorteio sai sozinho. Uma falha aqui não impede a música.
+async function hideRaffleOnMusic(event, actor) {
+  try {
+    await hideRaffleFromScreen(event, actor, 'MUSIC_STARTED');
+  } catch (error) {
+    console.error('Falha ao tirar o sorteio do telão:', error?.message || error);
+  }
+}
+
 async function screenStatus() {
   const [thanksSetting, thanksEvents, latest, awardsState, specialWelcomeState, birthdayState, queueTickerState] = await Promise.all([
     db().from('settings').select('value').eq('key', 'screen_thanks_active').maybeSingle(),
@@ -704,7 +738,10 @@ async function screenStatus() {
   const { data: raffle, error: re } = await db().from('raffles').select('id,status,requested_winners,created_at,reveal_at,results_ready').eq('event_id', event.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
   if (re) throw re;
   let rafflePayload = null;
-  if (raffle && (raffle.status === 'RUNNING' || Date.now() - new Date(raffle.created_at).getTime() < Math.max(120000, Number(raffle.requested_winners || 1) * 6500 + 20000))) {
+  // Cada vencedor leva 8 s para ser revelado; o prazo cobre todos eles e sobra tempo para ler.
+  const raffleWindow = Math.max(120000, Number(raffle?.requested_winners || 1) * 8000 + 40000);
+  const raffleVisible = raffle && raffle.status !== 'CANCELLED' && (raffle.status === 'RUNNING' || Date.now() - new Date(raffle.created_at).getTime() < raffleWindow);
+  if (raffleVisible && (await hiddenRaffleId()) !== raffle.id) {
     if (raffle.status === 'RUNNING' && raffle.results_ready && raffle.reveal_at && new Date(raffle.reveal_at).getTime() <= Date.now()) {
       await db().from('raffles').update({ status: 'FINISHED', finished_at: new Date().toISOString() }).eq('id', raffle.id);
       raffle.status = 'FINISHED';
@@ -1291,6 +1328,7 @@ async function handleAdmin(action, body, req) {
       });
       if (startError) throw startError;
       startedNext = true;
+      await hideRaffleOnMusic(event, admin.display_name);
     } else if (!finishedCurrent) {
       throw new Error('Não há apresentações aguardando.');
     }
@@ -1317,7 +1355,9 @@ async function handleAdmin(action, body, req) {
     if (op === 'CANCEL' && body.confirmed !== true) throw new Error('Confirme o cancelamento.');
     if (op === 'START') await stopBirthdayIfActive(admin.display_name);
     const { data, error } = await db().rpc('bj_presentation_action', { p_action: op, p_presentation_id: text(body.id), p_actor: admin.display_name });
-    if (error) throw error; const event = await eventForPublic(); return { ok: true, result: data, ...(await adminQueue(event)), dashboard: await dashboard() };
+    if (error) throw error; const event = await eventForPublic();
+    if (op === 'START') await hideRaffleOnMusic(event, admin.display_name);
+    return { ok: true, result: data, ...(await adminQueue(event)), dashboard: await dashboard() };
   }
   if (action === 'admin.presentation.edit') {
     const presentationId = text(body.id); const p1 = text(body.p1); const p2 = text(body.p2); const p3 = text(body.p3); const song = text(body.song);
@@ -1333,10 +1373,17 @@ async function handleAdmin(action, body, req) {
   if (action === 'admin.raffle.start') {
     const event = await eventForPublic(); const result = await raffleDraw(event, body.count, admin); return result;
   }
+  if (action === 'admin.raffle.hide') {
+    const event = await eventForPublic(); if (!event) throw new Error('Não existe evento ativo.');
+    return { ok: true, hidden: await hideRaffleFromScreen(event, admin.display_name, 'ADMIN') };
+  }
   if (action === 'admin.raffle.cancel') {
     const event = await eventForPublic(); if (!event) throw new Error('Não existe evento ativo.');
-    const { data, error } = await db().from('raffles').update({ status: 'CANCELLED' }).eq('event_id', event.id).eq('status', 'RUNNING').select('id').single();
-    if (error) throw error; await audit(admin.display_name, 'RAFFLE_CANCELLED', { raffle_id: data.id }, event.id); return { ok: true };
+    const { data, error } = await db().from('raffles').update({ status: 'CANCELLED' }).eq('event_id', event.id).eq('status', 'RUNNING').select('id').limit(1).maybeSingle();
+    if (error) throw error;
+    // Já terminou: não há o que cancelar, mas o telão volta para a fila.
+    if (!data) { await hideRaffleFromScreen(event, admin.display_name, 'ADMIN'); return { ok: true, already_finished: true }; }
+    await audit(admin.display_name, 'RAFFLE_CANCELLED', { raffle_id: data.id }, event.id); return { ok: true };
   }
   if (action === 'admin.raffle.history') {
     const event = await eventForPublic(); if (!event) return { ok: true, raffles: [] };
